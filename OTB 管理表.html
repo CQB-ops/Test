@@ -1,0 +1,181 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>OTB 管理表</title>
+<meta name="claude:search" content="ホテルの日別予約状況（OTB）を管理する表。セルの手入力、CSV取込、データベース保存ができる。Excel風の客室稼働・予算・GAPシート（revenue management）。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#fff;--fg:#111;--line:#555;--b:#97a7be;--p:#ffcccc;--g:#70ad47;--y:#ffc000;--o:#ed7d31;--lv:#d9e1f2;--hi:#f4b183;--red:#d00;--blue:#1030d0;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#16181c;--fg:#eee;--line:#666;--b:#44546a;--p:#6b3a3a;--g:#3f6b27;--y:#806000;--o:#8a4715;--lv:#2c3a5c;--hi:#8a4b25;--red:#ff6b6b;--blue:#8ea2ff}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#16181c;--fg:#eee;--line:#666;--b:#44546a;--p:#6b3a3a;--g:#3f6b27;--y:#806000;--o:#8a4715;--lv:#2c3a5c;--hi:#8a4b25;--red:#ff6b6b;--blue:#8ea2ff}
+body{margin:0;padding:8px;background:var(--bg);color:var(--fg);font:13px "Segoe UI","Meiryo",sans-serif}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);padding:4px 8px}
+button{background:var(--y);cursor:pointer}
+#msg{min-height:1.4em;margin-bottom:4px}
+.wrap{overflow:auto;max-height:78vh}
+table{border-collapse:separate;border-spacing:0;white-space:nowrap}
+th,td{border:solid var(--line);border-width:0 1px 1px 0;padding:3px 6px;text-align:right;min-width:36px}
+thead{position:sticky;top:0;z-index:2}
+th{text-align:center;background:var(--b)}
+th.p{background:var(--p)}th.g{background:var(--g)}th.y{background:var(--y)}th.o{background:var(--o)}
+tr>:first-child{position:sticky;left:0;background:var(--bg);text-align:left;border-left-width:1px}
+thead tr:first-child>:first-child{background:var(--b)}
+.sat{color:var(--blue)}.sun,.neg{color:var(--red)}
+td.m{background:var(--lv)}td.h{background:var(--hi)}
+td:focus{outline:2px solid var(--o);outline-offset:-2px}
+</style>
+<div class="bar">
+<label>ホテル <input id="hotel" value="TLHO" size="6"></label>
+<label>OTB Day <input id="otb" type="date"></label>
+<label>CSV取込 <input id="csv" type="file" accept=".csv,text/csv"></label>
+<button id="save">保存</button>
+<select id="list" aria-label="保存データ"><option value="">保存データを開く</option></select>
+<button id="add">行を追加</button><button id="demo">サンプル表示</button><button id="clear">クリア</button>
+</div>
+<div id="msg" role="status"></div>
+<div class="wrap"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<details><summary>CSVの列名</summary><p>1行目に次の列名を入れてください（必須は Stay Day のみ）。同じ日付の行は、値がある列だけ上書きします。</p><p id="cols" style="user-select:all;overflow-wrap:anywhere"></p></details>
+<script>
+const K="OOO,AVL,Sold,OCC,PAX,DOC,ADR,REVENUE,GCO,GWH,TBD,TBR,WHO,PU_Rooms,PU_OCC,PU_PAX,PU_DOC,PU_ADR,PU_REVENUE,Rank,BG_Room,BG_OCC,BG_PAX,BG_DOC,BG_ADR,BG_REVENUE,GAP_Room,GAP_ADR,GAP_REVENUE,MIN_PRICE".split(",");
+const $=id=>document.getElementById(id);
+let rows={},db=null,dirty=false,loaded="",armed="";
+$("cols").textContent="Stay Day,"+K.join(",");
+const d=new Date();$("otb").value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const label=k=>k.replace(/^(PU|BG|GAP)_/,"");
+const th=(t,c="",a="")=>`<th class="${c}" ${a}>${t}</th>`;
+$("head").innerHTML="<tr>"+th("Stay Day","",'rowspan="2"')+th("Rooms","",'colspan="3"')+K.slice(3,8).map(k=>th(k,"",'rowspan="2"')).join("")+th("mktseg Rooms Detail","p",'colspan="5"')+th("Daily Pick UP","g",'colspan="6"')+th("Daily Budget","y",'colspan="7"')+th("GAP","y",'colspan="3"')+th("最低<br>販売<br>単価","o",'rowspan="2"')+"</tr><tr>"+K.slice(0,3).map(k=>th(k)).join("")+K.slice(8,29).map((k,i)=>th(label(k),i<5?"p":i<11?"g":"y")).join("")+"</tr>";
+
+const num=v=>{if(v==null)return null;const s=String(v).replace(/[,%¥￥\s]/g,"").replace(/^[▲△−]/,"-");return s===""||isNaN(s)?null:Number(s)};
+function show(k,v){
+  if(v==null||v==="")return"";
+  const n=num(v);if(k==="Rank"||n==null)return String(v);
+  const a=Math.abs(n),s=/OCC/.test(k)?a.toFixed(1)+"%":/DOC/.test(k)?a.toFixed(1):Math.round(a).toLocaleString("en-US");
+  return n<0?"▲"+s:s;
+}
+function calc(r){
+  const [avl,sold,pax,rev,br,bp,bv]=["AVL","Sold","PAX","REVENUE","BG_Room","BG_PAX","BG_REVENUE"].map(k=>num(r[k]));
+  const set=(k,ok,f)=>{if(ok)r[k]=Math.round(f()*100)/100};
+  const cap=avl+sold, has=avl!=null&&sold!=null&&cap>0;
+  set("OCC",has,()=>sold/cap*100);set("DOC",pax!=null&&sold>0,()=>pax/sold);set("ADR",rev!=null&&sold>0,()=>rev/sold);
+  set("BG_OCC",has&&br!=null,()=>br/cap*100);set("BG_DOC",bp!=null&&br>0,()=>bp/br);set("BG_ADR",bv!=null&&br>0,()=>bv/br);
+  set("GAP_Room",sold!=null&&br!=null,()=>sold-br);set("GAP_REVENUE",rev!=null&&bv!=null,()=>rev-bv);
+  set("GAP_ADR",num(r.ADR)!=null&&num(r.BG_ADR)!=null,()=>num(r.ADR)-num(r.BG_ADR));
+}
+const HOL="01-01,02-11,02-23,04-29,05-03,05-04,05-05,08-11,11-03,11-23".split(",");
+function paint(td,k,v){
+  td.textContent=show(k,v);const n=num(v);
+  td.className=(n<0?"neg ":"")+(k==="OCC"&&n>=70?"h":k==="OCC"&&n>=40?"m":"");
+}
+function render(){
+  const b=$("body");b.textContent="";
+  for(const date of Object.keys(rows).sort()){
+    const tr=b.insertRow(),w=new Date(date+"T00:00:00Z").getUTCDay(),[y,m,dd]=date.split("-");
+    tr.dataset.d=date;
+    const f=tr.insertCell();f.textContent=`${m}/${dd}/${y.slice(2)}(${"Sun,Mon,Tue,Wed,Thu,Fri,Sat".split(",")[w]})`;
+    f.className=w===0||HOL.includes(m+"-"+dd)?"sun":w===6?"sat":"";
+    for(const k of K){const td=tr.insertCell();td.contentEditable="true";td.dataset.k=k;paint(td,k,rows[date][k])}
+  }
+  if(!b.rows.length)b.innerHTML='<tr><td colspan="31" style="text-align:left;padding:16px">CSVを取り込むか、保存データを開くか、「行を追加」してください。</td></tr>';
+}
+const say=t=>$("msg").textContent=t;
+$("body").addEventListener("focusout",e=>{
+  const td=e.target,k=td.dataset.k;if(!k)return;
+  const tr=td.parentNode,r=rows[tr.dataset.d];if(!r)return;
+  const t=td.textContent.trim();
+  if(t===show(k,r[k]))return;
+  if(t&&k!=="Rank"&&num(t)==null){say("数字を入力してください。");paint(td,k,r[k]);return}
+  if(t)r[k]=k==="Rank"?t:num(t);else delete r[k];
+  if(["AVL","Sold","PAX","REVENUE","ADR","BG_Room","BG_PAX","BG_REVENUE","BG_ADR"].includes(k))calc(r);
+  for(const c of tr.querySelectorAll("[data-k]"))paint(c,c.dataset.k,r[c.dataset.k]);
+  dirty=true;say("未保存の変更があります。");
+});
+$("body").addEventListener("keydown",e=>{
+  if(e.key!=="Enter"||e.isComposing)return;e.preventDefault();
+  const td=e.target,next=td.parentNode.nextElementSibling;
+  next?next.cells[td.cellIndex].focus():td.blur();
+});
+function toDate(s){
+  s=String(s).trim().replace(/\(.*\)|（.*）/,"");let m,y,mo,da;
+  if(m=s.match(/^(\d{4})[-\/]?(\d\d?)[-\/]?(\d\d?)$/))[,y,mo,da]=m;
+  else if(m=s.match(/^(\d\d?)\/(\d\d?)\/(\d\d(\d\d)?)$/)){[,mo,da,y]=m;if(y.length===2)y="20"+y}
+  else return null;
+  const iso=`${y}-${mo.padStart(2,"0")}-${da.padStart(2,"0")}`,t=new Date(iso+"T00:00:00Z");
+  return !isNaN(t)&&t.toISOString().startsWith(iso)?iso:null;
+}
+function parseCSV(s){
+  const out=[[""]];let q=false;
+  for(let i=0;i<s.length;i++){const c=s[i],row=out[out.length-1];
+    if(q){if(c==='"'){if(s[i+1]==='"'){row[row.length-1]+='"';i++}else q=false}else row[row.length-1]+=c}
+    else if(c==='"')q=true;else if(c===",")row.push("");else if(c==="\n")out.push([""]);else if(c!=="\r")row[row.length-1]+=c}
+  return out;
+}
+$("csv").onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  const buf=await file.arrayBuffer();let text;
+  try{text=new TextDecoder("utf-8",{fatal:true}).decode(buf)}catch{text=new TextDecoder("shift_jis").decode(buf)}
+  const [h,...data]=parseCSV(text.replace(/^\uFEFF/,""));
+  const norm=x=>x.toLowerCase().replace(/[\s_]/g,"");
+  const map=h.map(x=>["stayday",...K.map(norm)].indexOf(norm(x))),di=map.indexOf(0);
+  e.target.value="";
+  if(di<0){say("取込できません。1行目に「Stay Day」列が必要です。");return}
+  let n=0,bad=0;
+  for(const line of data){
+    if(!line.join("").trim())continue;
+    const date=toDate(line[di]||"");if(!date){bad++;continue}
+    const r=rows[date]||(rows[date]={}),got={};
+    line.forEach((v,i)=>{const k=K[map[i]-1];if(k&&v.trim()){const x=k==="Rank"?v.trim():num(v);if(x!=null)got[k]=x}});
+    Object.assign(r,got);calc(r);Object.assign(r,got);n++;
+  }
+  const unknown=h.filter((x,i)=>map[i]<0&&x.trim());
+  dirty=true;render();say(`${n}行を取り込みました。日付を読めない行: ${bad}。${unknown.length?"対象外の列: "+unknown.join(", ")+"。":""}「保存」で確定します。`);
+};
+const key=()=>($("hotel").value.trim().replace(/[^\w-]/g,"")||"HOTEL")+"_"+$("otb").value;
+// 2回押して実行する確認
+function confirmTwice(id,text){if(armed===id){armed="";return true}armed=id;say(text);setTimeout(()=>armed="",5000);return false}
+$("add").onclick=()=>{
+  const last=Object.keys(rows).sort().pop();
+  const t=new Date((last||$("otb").value||"2027-01-01")+"T00:00:00Z");if(last)t.setUTCDate(t.getUTCDate()+1);
+  rows[t.toISOString().slice(0,10)]={};dirty=true;render();
+};
+$("clear").onclick=()=>{if(dirty&&!confirmTwice("clear","未保存の内容が消えます。もう一度「クリア」を押してください。"))return;rows={};loaded="";dirty=false;render();say("")};
+$("demo").onclick=()=>{
+  if(dirty&&!confirmTwice("demo","未保存の内容が置き換わります。もう一度押してください。"))return;
+  rows={};loaded="";
+  [["2027-02-10",89,49,52,238332,6,22,2],["2027-02-13",87,51,93,570195,10,41,1],["2027-02-27",34,104,187,1158763,17,85,13]].forEach(a=>{
+    const r={AVL:a[1],Sold:a[2],PAX:a[3],REVENUE:a[4],TBD:a[5],TBR:a[6],PU_Rooms:a[7]};calc(r);rows[a[0]]=r});
+  dirty=false;render();say("サンプルを表示しています（未保存）。");
+};
+$("save").onclick=async()=>{
+  document.activeElement.blur();
+  if(!db){say("データベースに接続できていません。ログイン状態を確認してください。");return}
+  if(!$("otb").value||!Object.keys(rows).length){say("OTB Day と表のデータが必要です。");return}
+  const id=key(),btn=$("save");btn.disabled=true;
+  try{
+    const ref=db.doc("otb/"+id);
+    if(loaded!==id&&(await ref.get()).exists&&!confirmTwice(id,"同じホテル・OTB Day の保存データがあります。上書きするにはもう一度「保存」を押してください。"))return;
+    say("保存中…");
+    await ref.set({hotel:$("hotel").value,otb:$("otb").value,data:JSON.stringify(rows)});
+    loaded=id;dirty=false;say("保存しました: "+id);
+  }catch(err){say("保存できませんでした（"+(err.code||err.message)+"）。内容は画面に残っています。")}
+  finally{btn.disabled=false}
+};
+$("list").onchange=async e=>{
+  const id=e.target.value;if(!id)return;
+  if(dirty&&!confirmTwice("open"+id,"未保存の内容があります。開くには同じデータをもう一度選んでください。")){e.target.value="";return}
+  try{
+    const s=await db.doc("otb/"+id).get();if(!s.exists){say("データが見つかりません。");return}
+    const x=s.data();rows=JSON.parse(x.data);$("hotel").value=x.hotel;$("otb").value=x.otb;loaded=id;dirty=false;render();say("開きました: "+id);
+  }catch(err){say("読み込めませんでした（"+(err.code||err.message)+"）。")}
+  e.target.value="";
+};
+render();
+(async()=>{
+  db=window.claude?await window.claude.use("db"):null;
+  if(!db){say("この画面ではデータベースを使えません。");return}
+  db.collection("otb").onSnapshot(s=>{
+    const l=$("list");l.length=1;
+    s.docs.map(x=>x.id).sort().reverse().forEach(id=>l.add(new Option(id,id)));
+  },()=>say("保存データの一覧を取得できませんでした。"));
+})();
+</script>
+
+</body></html>
